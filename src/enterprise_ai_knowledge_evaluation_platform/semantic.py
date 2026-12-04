@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
+import uuid
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol
@@ -238,7 +239,7 @@ class QdrantVectorStore:
             if not vector:
                 raise ValueError("embeddings cannot be empty")
             points.append(self.models.PointStruct(
-                id=chunk["chunk_id"],
+                id=uuid.uuid5(uuid.NAMESPACE_URL, str(chunk["chunk_id"])).hex,
                 vector=list(map(float, vector)),
                 payload={
                     "chunk_id": chunk["chunk_id"], "doc_id": chunk["doc_id"],
