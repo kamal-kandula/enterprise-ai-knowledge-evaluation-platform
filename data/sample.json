@@ -1,0 +1,7 @@
+[
+  {
+    "doc_id": "policy-001",
+    "source": "sample/policies/security.md",
+    "text": "Customer data must be encrypted at rest and in transit. Access is granted using least privilege."
+  }
+]

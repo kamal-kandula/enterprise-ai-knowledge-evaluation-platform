@@ -1,0 +1,20 @@
+[build-system]
+requires=["setuptools>=68","wheel"]
+build-backend="setuptools.build_meta"
+[project]
+name="enterprise-ai-knowledge-evaluation-platform"
+version="1.0.0"
+description="An enterprise document ingestion, retrieval, grounded-answer, and evaluation reference platform with pluggable vector-store and model adapters."
+readme="README.md"
+requires-python=">=3.10"
+license={text="MIT"}
+dependencies=["fastapi>=0.110,<1.0","uvicorn[standard]>=0.27,<1.0","pydantic>=2.6,<3.0"]
+[project.optional-dependencies]
+dev=["pytest>=8.0","httpx>=0.27","ruff>=0.3"]
+[tool.setuptools]
+package-dir={""="src"}
+[tool.setuptools.packages.find]
+where=["src"]
+[tool.pytest.ini_options]
+testpaths=["tests"]
+pythonpath=["src"]
