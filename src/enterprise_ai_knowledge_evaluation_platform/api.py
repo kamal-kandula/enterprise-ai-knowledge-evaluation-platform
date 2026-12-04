@@ -1,5 +1,6 @@
 import json
 import os
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,7 @@ class SearchRequest(BaseModel):
     top_k: int = Field(default=5, ge=1, le=20)
 
 
+@lru_cache(maxsize=1)
 def _knowledge_base() -> HybridKnowledgeBase:
     path = Path(os.environ.get("KNOWLEDGE_DB_PATH", "data/knowledge.sqlite3"))
     path.parent.mkdir(parents=True, exist_ok=True)
