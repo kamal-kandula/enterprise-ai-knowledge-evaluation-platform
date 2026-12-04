@@ -253,12 +253,25 @@ class QdrantVectorStore:
         return len(points)
 
     def all_chunks(self) -> list[dict[str, Any]]:
-        points, _ = self.client.scroll(
-            collection_name=self.collection, limit=10000, with_payload=True, with_vectors=True
-        )
-        rows = []
-        for point in points:
-            rows.append({**(point.payload or {}), "embedding": point.vector or []})
+        # Qdrant scroll is paginated. Fetch every page so lexical retrieval and
+        # rebuilds do not silently omit chunks once a collection exceeds 10k.
+        rows: list[dict[str, Any]] = []
+        offset = None
+        while True:
+            points, next_offset = self.client.scroll(
+                collection_name=self.collection,
+                limit=1000,
+                offset=offset,
+                with_payload=True,
+                with_vectors=True,
+            )
+            rows.extend(
+                {**(point.payload or {}), "embedding": point.vector or []}
+                for point in points
+            )
+            if next_offset is None:
+                break
+            offset = next_offset
         return rows
 
     def search(self, query_vector: Sequence[float], top_k: int = 5) -> list[dict[str, Any]]:
