@@ -8,7 +8,8 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 from . import core
-from .semantic import HybridKnowledgeBase, SentenceTransformerEncoder, SQLiteVectorStore
+from .semantic import HybridKnowledgeBase, QdrantVectorStore, SentenceTransformerEncoder, SQLiteVectorStore
+from .graph import build_rag_graph
 
 app = FastAPI(
     title="Enterprise AI Knowledge & Evaluation Platform",
@@ -39,7 +40,21 @@ def _knowledge_base() -> HybridKnowledgeBase:
     path = Path(os.environ.get("KNOWLEDGE_DB_PATH", "data/knowledge.sqlite3"))
     path.parent.mkdir(parents=True, exist_ok=True)
     model = os.environ.get("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
-    return HybridKnowledgeBase(SQLiteVectorStore(path), SentenceTransformerEncoder(model))
+    encoder = SentenceTransformerEncoder(model)
+    backend = os.environ.get("VECTOR_STORE_BACKEND", "sqlite").casefold()
+    if backend == "qdrant":
+        store = QdrantVectorStore(
+            collection=os.environ.get("QDRANT_COLLECTION", "enterprise_knowledge"),
+            vector_size=encoder.model.get_sentence_embedding_dimension(),
+            url=os.environ.get("QDRANT_URL"),
+            api_key=os.environ.get("QDRANT_API_KEY"),
+            local_path=os.environ.get("QDRANT_LOCAL_PATH", "data/qdrant"),
+        )
+    elif backend == "sqlite":
+        store = SQLiteVectorStore(path)
+    else:
+        raise RuntimeError("VECTOR_STORE_BACKEND must be 'sqlite' or 'qdrant'")
+    return HybridKnowledgeBase(store, encoder)
 
 
 @app.get("/health")
@@ -89,49 +104,15 @@ def search(payload: SearchRequest) -> dict[str, Any]:
 
 @app.post("/answer")
 def answer(payload: SearchRequest) -> dict[str, Any]:
-    api_key = os.environ.get("ANTHROPIC_API_KEY")
-    if not api_key:
-        raise HTTPException(status_code=503, detail="ANTHROPIC_API_KEY is required for grounded answer generation")
     try:
-        results = _knowledge_base().search(payload.query, payload.top_k)
+        graph = build_rag_graph(_knowledge_base())
+        result = graph.invoke({"question": payload.query, "top_k": payload.top_k})
+        return {
+            "answer": result.get("answer", ""),
+            "citations": result.get("citations", []),
+            "retrieved": result.get("retrieved", []),
+        }
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    if not results:
-        return {"answer": "I could not find supporting information in the indexed documents.", "citations": []}
-    try:
-        import anthropic
-    except ImportError as exc:
-        raise HTTPException(status_code=503, detail="Install the optional 'llm' dependencies to generate answers") from exc
-
-    context = [
-        {
-            "citation": f"[{row['doc_id']}::{row['chunk_id']}]",
-            "source": row["source"],
-            "version": row["version"],
-            "text": row["text"],
-        }
-        for row in results
-    ]
-    client = anthropic.Anthropic(api_key=api_key)
-    response = client.messages.create(
-        model=os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-5"),
-        max_tokens=700,
-        system=(
-            "Answer only from the supplied document excerpts. If they do not contain the answer, "
-            "say so. Never invent policies or facts. Cite every material claim using the exact "
-            "citation token supplied with the excerpt. Return JSON with keys answer and citations; "
-            "citations must be an array of exact citation tokens."
-        ),
-        messages=[{
-            "role": "user",
-            "content": "QUESTION:\n" + payload.query + "\n\nEXCERPTS:\n" + json.dumps(context),
-        }],
-    )
-    text = "".join(block.text for block in response.content if block.type == "text").strip()
-    try:
-        result = json.loads(text)
-    except json.JSONDecodeError:
-        raise HTTPException(status_code=502, detail="The answer model returned invalid JSON")
-    allowed = {item["citation"] for item in context}
-    citations = [item for item in result.get("citations", []) if item in allowed]
-    return {"answer": str(result.get("answer", "")).strip(), "citations": citations, "retrieved": context}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
