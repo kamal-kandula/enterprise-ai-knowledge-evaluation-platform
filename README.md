@@ -1,19 +1,23 @@
 # Enterprise AI Knowledge & Evaluation Platform
 
-A local, persistent retrieval-augmented knowledge service with document chunking, dense embeddings, BM25 + dense hybrid retrieval, source-aware results, and citation-grounded answer generation.
+A retrieval-augmented knowledge application with document chunking, hybrid BM25 + dense retrieval, persistent vector storage, LangGraph orchestration, Azure OpenAI answer generation, and evaluation hooks for Ragas, DeepEval, and MLflow.
 
-## Capabilities
+## Implemented
 
-- Validates document IDs and text, preserving source and version metadata.
-- Splits documents into overlapping chunks with word offsets.
-- Generates dense embeddings with a configurable Sentence Transformers model.
-- Persists chunks and embeddings in SQLite so the index survives process restarts.
-- Combines BM25 and dense rankings using reciprocal-rank fusion (RRF).
-- Exposes ingestion, search, and answer generation through FastAPI.
-- Returns source, version, document ID, and chunk ID so answers can be traced to indexed evidence.
-- Retains a deterministic BM25 baseline and Precision@K, Recall@K, and MRR helpers for evaluation.
+- Validates documents and preserves document ID, source, and version metadata.
+- Chunks documents with word offsets and overlap.
+- Uses Sentence Transformers to create dense embeddings and BM25 for lexical retrieval; reciprocal-rank fusion combines the rankings.
+- Supports local SQLite persistence for a lightweight offline setup and a Qdrant vector-store adapter for local or hosted Qdrant.
+- Uses LangGraph to orchestrate retrieval and grounded answer generation through Azure OpenAI.
+- Filters citations to exact retrieved document/chunk identifiers and returns retrieved evidence for inspection.
+- Includes optional Ragas and DeepEval adapters for faithfulness and answer-relevance evaluation, plus MLflow metric logging.
+- Includes an Azure Databricks/PySpark batch ingestion job that chunks source documents and writes versioned rows to Delta Lake.
 
-The SQLite vector store is intended for a single-node portfolio deployment. It is not a distributed vector database and does not claim enterprise-scale throughput or multi-tenant access-control enforcement.
+## Resume-aligned stack
+
+Python, FastAPI, LangGraph, LangChain, RAG, Azure OpenAI, Sentence Transformers, BM25, Qdrant, Databricks, PySpark, Delta Lake, MLflow, DeepEval, Ragas, Docker/Kubernetes deployment can be layered on top.
+
+The local default uses SQLite so the base project is easy to run. Set VECTOR_STORE_BACKEND=qdrant to use Qdrant. Optional dependencies are separated into extras.
 
 ## Setup
 
@@ -22,11 +26,10 @@ Requires Python 3.10+.
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-# Windows PowerShell: .venv\\Scripts\\Activate.ps1
-python -m pip install -e ".[dev,semantic,llm]"
+python -m pip install -e ".[dev,semantic,agentic]"
 ```
 
-The embedding model downloads on first use. Set an alternative model with `EMBEDDING_MODEL`. By default the service uses `sentence-transformers/all-MiniLM-L6-v2`.
+The default embedding model is sentence-transformers/all-MiniLM-L6-v2 and downloads on first use.
 
 ## Run the API
 
@@ -34,11 +37,11 @@ The embedding model downloads on first use. Set an alternative model with `EMBED
 uvicorn enterprise_ai_knowledge_evaluation_platform.api:app --reload
 ```
 
-Open `http://127.0.0.1:8000/docs`.
+Open http://127.0.0.1:8000/docs.
 
 ### Ingest documents
 
-`POST /ingest`
+POST /ingest
 
 ```json
 {
@@ -57,50 +60,56 @@ Open `http://127.0.0.1:8000/docs`.
 
 ### Search
 
-`POST /search`
+POST /search
 
 ```json
 {"query": "How do I request remote work?", "top_k": 5}
 ```
 
-Each result includes the chunk text, source metadata, BM25 score when available, dense similarity, and fused RRF score.
-
 ### Generate a grounded answer
 
-Set `ANTHROPIC_API_KEY` and optionally `ANTHROPIC_MODEL`, then call `POST /answer` with the same request body as `/search`.
+Configure Azure OpenAI and choose the vector store:
 
-The answer prompt restricts generation to retrieved excerpts and asks the model to return exact citation tokens. The API filters returned citations against the retrieved set. This is a citation-integrity guard, not a guarantee that every generated sentence is entailed; answers still require evaluation.
+```bash
+export AZURE_OPENAI_ENDPOINT="https://<resource>.openai.azure.com/"
+export AZURE_OPENAI_DEPLOYMENT="<chat-deployment>"
+export AZURE_OPENAI_API_KEY="..."
+export AZURE_OPENAI_API_VERSION="2024-10-21"
+export VECTOR_STORE_BACKEND="sqlite" # or qdrant
+```
 
-## Configuration
+For hosted Qdrant, set QDRANT_URL and QDRANT_API_KEY. For local Qdrant, set QDRANT_LOCAL_PATH. Optionally set QDRANT_COLLECTION.
 
-| Variable | Default | Purpose |
-|---|---|---|
-| `KNOWLEDGE_DB_PATH` | `data/knowledge.sqlite3` | Persistent SQLite index |
-| `EMBEDDING_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Sentence Transformers model |
-| `ANTHROPIC_API_KEY` | unset | Required only for `/answer` |
-| `ANTHROPIC_MODEL` | `claude-sonnet-4-5` | Answer generation model |
+Call POST /answer with the same body as /search. The LangGraph workflow retrieves evidence, prompts Azure OpenAI with the excerpts, and returns only citation tokens that match retrieved chunks. Citation filtering does not prove semantic entailment; use the evaluation workflow and human review.
 
-## Evaluation
+## Databricks + Delta ingestion
 
-The `core.retrieval_metrics` helper computes Precision@K, Recall@K, and MRR from externally supplied relevance labels. These metrics are meaningful only when the query set and relevance judgments are reviewed and versioned alongside the corpus. The sample documents in `data/sample.json` are synthetic demonstration records, not a benchmark.
+Install the databricks extra on a compatible Databricks cluster. Configure DOCUMENT_INPUT_PATH and DOCUMENT_DELTA_PATH, then run databricks/ingest_documents_to_delta.py as a Python task. Input JSON documents must include doc_id, source, version, and text. The job writes chunk IDs, word offsets, source metadata, and ingestion timestamps to Delta.
 
-Offline tests inject a deterministic test encoder and do not download model weights or call external APIs:
+This is a batch ingestion artifact. The API's Qdrant indexing remains a separate ingestion step; no live Databricks workspace or deployed cluster is claimed.
+
+## RAG evaluation
+
+Install the evaluation extra:
+
+```bash
+python -m pip install -e ".[evaluation]"
+```
+
+The evaluation adapters accept reviewed question/answer/context records and expose Ragas faithfulness/response-relevancy and DeepEval faithfulness/answer-relevancy metrics. Configure the evaluator LLM and embeddings for your environment. Use log_metrics_to_mlflow to track scalar evaluation metrics. No benchmark scores are claimed in this repository until a versioned dataset and run artifacts are checked in.
+
+## Tests
 
 ```bash
 pytest -q
-python -m compileall -q src tests
+python -m compileall -q src tests databricks
 ```
 
-## Architecture
-
-- `core.py`: validation, chunking, BM25 baseline, retrieval metrics.
-- `semantic.py`: Sentence Transformers adapter, SQLite persistence, dense retrieval, and RRF hybrid ranking.
-- `api.py`: FastAPI routes for analysis, ingestion, search, and grounded answer generation.
-- `tests/`: deterministic offline tests for chunking, lexical retrieval, persistence, and hybrid ranking.
+Offline tests use a deterministic fake encoder and do not download model weights or call hosted services.
 
 ## Security and operational boundaries
 
-Treat indexed documents and retrieved text as untrusted input. Do not index secrets or sensitive personal data in a public demo. The service currently has no authentication, document-level ACL filtering, distributed storage, background ingestion queue, or production deployment configuration. Run it only in a trusted local environment unless you add those controls.
+Treat source documents and retrieved text as untrusted input. The current API does not implement authentication, document-level ACL enforcement, multi-tenant isolation, or production secrets management. Do not expose it publicly or index sensitive data without adding those controls. Qdrant hosted deployments require TLS and properly scoped credentials.
 
 ## License
 
