@@ -15,9 +15,9 @@ A retrieval-augmented knowledge application with document chunking, hybrid BM25 
 
 ## Resume-aligned stack
 
-Python, FastAPI, LangGraph, LangChain, RAG, Azure OpenAI, Sentence Transformers, BM25, Qdrant, Databricks, PySpark, Delta Lake, MLflow, DeepEval, Ragas, Docker/Kubernetes deployment can be layered on top.
+Python, FastAPI, LangGraph, LangChain, RAG, Azure OpenAI, Sentence Transformers, BM25, Qdrant, Databricks, PySpark, Delta Lake, MLflow, DeepEval, Ragas, Docker, Kubernetes.
 
-The local default uses SQLite so the base project is easy to run. Set VECTOR_STORE_BACKEND=qdrant to use Qdrant. Optional dependencies are separated into extras.
+The local default uses SQLite so the base project is easy to run. Set VECTOR_STORE_BACKEND=qdrant to use Qdrant. Optional dependencies are separated into extras. A Dockerfile and Kubernetes Deployment, Service, and persistent-volume manifest are included; build and publish the image before applying the manifests.
 
 ## Setup
 
