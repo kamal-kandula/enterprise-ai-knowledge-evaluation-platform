@@ -182,3 +182,94 @@ class HybridKnowledgeBase:
             fused.values(),
             key=lambda row: (-row["rrf_score"], row["chunk_id"]),
         )[:top_k]
+
+
+class QdrantVectorStore:
+    """Qdrant-backed persistent vector store for a managed or local Qdrant instance."""
+
+    def __init__(
+        self,
+        collection: str,
+        vector_size: int,
+        url: str | None = None,
+        api_key: str | None = None,
+        local_path: str | None = None,
+    ):
+        try:
+            from qdrant_client import QdrantClient, models
+        except ImportError as exc:
+            raise RuntimeError("Qdrant support requires pip install -e '.[qdrant]'") from exc
+        if vector_size <= 0:
+            raise ValueError("vector_size must be positive")
+        self.models = models
+        self.client = (
+            QdrantClient(url=url, api_key=api_key)
+            if url else QdrantClient(path=local_path or "data/qdrant")
+        )
+        self.collection = collection
+        if not self.client.collection_exists(collection):
+            self.client.create_collection(
+                collection_name=collection,
+                vectors_config=models.VectorParams(
+                    size=vector_size, distance=models.Distance.COSINE
+                ),
+            )
+
+    def replace_documents(
+        self, chunks: Sequence[Mapping[str, Any]], vectors: Sequence[Sequence[float]]
+    ) -> int:
+        if len(chunks) != len(vectors):
+            raise ValueError("one embedding is required for every chunk")
+        doc_ids = sorted({str(chunk["doc_id"]) for chunk in chunks})
+        if doc_ids:
+            self.client.delete(
+                collection_name=self.collection,
+                points_selector=self.models.FilterSelector(
+                    filter=self.models.Filter(
+                        must=[self.models.FieldCondition(
+                            key="doc_id", match=self.models.MatchAny(any=doc_ids)
+                        )]
+                    )
+                ),
+                wait=True,
+            )
+        points = []
+        for chunk, vector in zip(chunks, vectors):
+            if not vector:
+                raise ValueError("embeddings cannot be empty")
+            points.append(self.models.PointStruct(
+                id=chunk["chunk_id"],
+                vector=list(map(float, vector)),
+                payload={
+                    "chunk_id": chunk["chunk_id"], "doc_id": chunk["doc_id"],
+                    "source": chunk["source"], "version": str(chunk["version"]),
+                    "text": chunk["text"], "start_word": int(chunk["start_word"]),
+                    "end_word": int(chunk["end_word"]),
+                },
+            ))
+        if points:
+            self.client.upsert(collection_name=self.collection, points=points, wait=True)
+        return len(points)
+
+    def all_chunks(self) -> list[dict[str, Any]]:
+        points, _ = self.client.scroll(
+            collection_name=self.collection, limit=10000, with_payload=True, with_vectors=True
+        )
+        rows = []
+        for point in points:
+            rows.append({**(point.payload or {}), "embedding": point.vector or []})
+        return rows
+
+    def search(self, query_vector: Sequence[float], top_k: int = 5) -> list[dict[str, Any]]:
+        if top_k <= 0:
+            raise ValueError("top_k must be positive")
+        response = self.client.query_points(
+            collection_name=self.collection,
+            query=list(map(float, query_vector)),
+            limit=top_k,
+            with_payload=True,
+        )
+        return [
+            {**(point.payload or {}), "dense_score": round(float(point.score), 6)}
+            for point in response.points
+        ]
