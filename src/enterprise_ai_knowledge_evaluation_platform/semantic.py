@@ -94,6 +94,32 @@ class SQLiteVectorStore:
             )
         return len(rows)
 
+    def replace_documents(self, chunks: Sequence[Mapping[str, Any]], vectors: Sequence[Sequence[float]]) -> int:
+        """Atomically replace all indexed chunks for each document in this batch.
+
+        This prevents stale chunks remaining searchable when a document shrinks
+        or changes its chunk boundaries between ingestion runs.
+        """
+        if len(chunks) != len(vectors):
+            raise ValueError("one embedding is required for every chunk")
+        rows = []
+        doc_ids = sorted({str(chunk["doc_id"]) for chunk in chunks})
+        for chunk, vector in zip(chunks, vectors):
+            if not vector:
+                raise ValueError("embeddings cannot be empty")
+            rows.append((
+                chunk["chunk_id"], chunk["doc_id"], chunk["source"], str(chunk["version"]),
+                chunk["text"], int(chunk["start_word"]), int(chunk["end_word"]),
+                json.dumps(list(map(float, vector))),
+            ))
+        with self._connect() as connection:
+            connection.execute("BEGIN")
+            if doc_ids:
+                placeholders = ",".join("?" for _ in doc_ids)
+                connection.execute(f"DELETE FROM chunks WHERE doc_id IN ({placeholders})", doc_ids)
+            connection.executemany("INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+        return len(rows)
+
     def all_chunks(self) -> list[dict[str, Any]]:
         with self._connect() as connection:
             rows = connection.execute("SELECT * FROM chunks ORDER BY chunk_id").fetchall()
@@ -129,7 +155,7 @@ class HybridKnowledgeBase:
     def ingest(self, documents: Sequence[Mapping[str, Any]], chunk_size: int = 120, overlap: int = 20) -> int:
         chunks = chunk_documents(documents, chunk_size=chunk_size, overlap=overlap)
         vectors = self.encoder.encode([chunk["text"] for chunk in chunks])
-        return self.store.upsert(chunks, vectors)
+        return self.store.replace_documents(chunks, vectors)
 
     def search(self, query: str, top_k: int = 5) -> list[dict[str, Any]]:
         if not query.strip():
