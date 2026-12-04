@@ -66,3 +66,25 @@ def test_reingest_removes_stale_chunks_when_document_shrinks(tmp_path):
     assert len(rows) == 1
     assert rows[0]["version"] == "v2"
     assert rows[0]["text"] == "short policy"
+
+
+def test_qdrant_scroll_reads_all_pages():
+    from types import SimpleNamespace
+    from enterprise_ai_knowledge_evaluation_platform.semantic import QdrantVectorStore
+
+    store = QdrantVectorStore.__new__(QdrantVectorStore)
+    calls = []
+
+    def scroll(**kwargs):
+        calls.append(kwargs)
+        if kwargs["offset"] is None:
+            return ([SimpleNamespace(payload={"chunk_id": "a"}, vector=[1.0])], "cursor-1")
+        return ([SimpleNamespace(payload={"chunk_id": "b"}, vector=[0.0, 1.0])], None)
+
+    store.client = SimpleNamespace(scroll=scroll)
+    store.collection = "knowledge"
+
+    rows = store.all_chunks()
+
+    assert [row["chunk_id"] for row in rows] == ["a", "b"]
+    assert [call["offset"] for call in calls] == [None, "cursor-1"]
