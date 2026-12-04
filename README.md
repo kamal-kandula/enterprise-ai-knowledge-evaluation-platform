@@ -1,52 +1,106 @@
 # Enterprise AI Knowledge & Evaluation Platform
 
-A compact retrieval system for answering questions against versioned internal documents. This repository focuses on the parts that can be evaluated locally: document validation, chunk boundaries, lexical retrieval, source metadata, and retrieval metrics.
+A local, persistent retrieval-augmented knowledge service with document chunking, dense embeddings, BM25 + dense hybrid retrieval, source-aware results, and citation-grounded answer generation.
 
-## Current implementation
+## Capabilities
 
-- Validates document IDs and text before indexing.
-- Splits documents into word-based chunks with configurable overlap while retaining source, document ID, version, and word offsets.
-- Builds a BM25 index and ranks matching chunks with deterministic tie-breaking.
-- Reports precision@k, recall@k, and mean reciprocal rank (MRR) when a relevance set is supplied.
-- Exposes chunking and retrieval through a FastAPI endpoint.
+- Validates document IDs and text, preserving source and version metadata.
+- Splits documents into overlapping chunks with word offsets.
+- Generates dense embeddings with a configurable Sentence Transformers model.
+- Persists chunks and embeddings in SQLite so the index survives process restarts.
+- Combines BM25 and dense rankings using reciprocal-rank fusion (RRF).
+- Exposes ingestion, search, and answer generation through FastAPI.
+- Returns source, version, document ID, and chunk ID so answers can be traced to indexed evidence.
+- Retains a deterministic BM25 baseline and Precision@K, Recall@K, and MRR helpers for evaluation.
 
-The retrieval implementation is deliberately dependency-light. The `BM25Index` class is a baseline retriever that can be compared with a vector or hybrid retriever later; it is not described as a semantic embedding search system.
+The SQLite vector store is intended for a single-node portfolio deployment. It is not a distributed vector database and does not claim enterprise-scale throughput or multi-tenant access-control enforcement.
 
-## Run locally
+## Setup
 
-Requires Python 3.10 or newer.
+Requires Python 3.10+.
 
 ```bash
 python -m venv .venv
-# macOS / Linux
 source .venv/bin/activate
 # Windows PowerShell: .venv\\Scripts\\Activate.ps1
-pip install -e ".[dev]"
-pytest -q
+python -m pip install -e ".[dev,semantic,llm]"
+```
+
+The embedding model downloads on first use. Set an alternative model with `EMBEDDING_MODEL`. By default the service uses `sentence-transformers/all-MiniLM-L6-v2`.
+
+## Run the API
+
+```bash
 uvicorn enterprise_ai_knowledge_evaluation_platform.api:app --reload
 ```
 
-Open `http://127.0.0.1:8000/docs` for the API schema. `POST /analyze` accepts `records`, `query`, and `top_k`. The sample documents are synthetic.
+Open `http://127.0.0.1:8000/docs`.
 
-## Example request
+### Ingest documents
+
+`POST /ingest`
 
 ```json
 {
   "records": [
-    {"doc_id": "policy-1", "source": "remote-work.md", "version": "2026-01", "text": "Remote work requires manager approval."}
+    {
+      "doc_id": "policy-2026",
+      "source": "policies/remote-work.md",
+      "version": "2026-01",
+      "text": "Remote work requires manager approval. Requests must be submitted through the HR portal."
+    }
   ],
-  "query": "remote work approval",
-  "top_k": 3
+  "chunk_size": 120,
+  "overlap": 20
 }
 ```
 
+### Search
+
+`POST /search`
+
+```json
+{"query": "How do I request remote work?", "top_k": 5}
+```
+
+Each result includes the chunk text, source metadata, BM25 score when available, dense similarity, and fused RRF score.
+
+### Generate a grounded answer
+
+Set `ANTHROPIC_API_KEY` and optionally `ANTHROPIC_MODEL`, then call `POST /answer` with the same request body as `/search`.
+
+The answer prompt restricts generation to retrieved excerpts and asks the model to return exact citation tokens. The API filters returned citations against the retrieved set. This is a citation-integrity guard, not a guarantee that every generated sentence is entailed; answers still require evaluation.
+
+## Configuration
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `KNOWLEDGE_DB_PATH` | `data/knowledge.sqlite3` | Persistent SQLite index |
+| `EMBEDDING_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Sentence Transformers model |
+| `ANTHROPIC_API_KEY` | unset | Required only for `/answer` |
+| `ANTHROPIC_MODEL` | `claude-sonnet-4-5` | Answer generation model |
+
 ## Evaluation
 
-Use `retrieval_metrics(results, relevant_ids, k)` with a labeled set of relevant document IDs. The metric implementation does not create labels or claim quality from the sample corpus. To make an evaluation meaningful, add a representative query set with human-reviewed relevance judgments and report the corpus and retrieval settings alongside the scores.
+The `core.retrieval_metrics` helper computes Precision@K, Recall@K, and MRR from externally supplied relevance labels. These metrics are meaningful only when the query set and relevance judgments are reviewed and versioned alongside the corpus. The sample documents in `data/sample.json` are synthetic demonstration records, not a benchmark.
 
-## Scope and limitations
+Offline tests inject a deterministic test encoder and do not download model weights or call external APIs:
 
-A vector database, embedding model, LLM answer generation, access-control filtering, ingestion connectors, persistent index, and production deployment are not implemented. The current API builds an index from the request payload, which is suitable for a small local example but not a persistent enterprise service.
+```bash
+pytest -q
+python -m compileall -q src tests
+```
+
+## Architecture
+
+- `core.py`: validation, chunking, BM25 baseline, retrieval metrics.
+- `semantic.py`: Sentence Transformers adapter, SQLite persistence, dense retrieval, and RRF hybrid ranking.
+- `api.py`: FastAPI routes for analysis, ingestion, search, and grounded answer generation.
+- `tests/`: deterministic offline tests for chunking, lexical retrieval, persistence, and hybrid ranking.
+
+## Security and operational boundaries
+
+Treat indexed documents and retrieved text as untrusted input. Do not index secrets or sensitive personal data in a public demo. The service currently has no authentication, document-level ACL filtering, distributed storage, background ingestion queue, or production deployment configuration. Run it only in a trusted local environment unless you add those controls.
 
 ## License
 
