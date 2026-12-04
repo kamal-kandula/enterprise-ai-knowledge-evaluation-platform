@@ -53,3 +53,16 @@ def test_ingest_upserts_same_document_chunks(tmp_path):
     rows = knowledge.store.all_chunks()
     assert len(rows) == 1
     assert rows[0]["version"] == "v2"
+
+
+def test_reingest_removes_stale_chunks_when_document_shrinks(tmp_path):
+    knowledge = HybridKnowledgeBase(SQLiteVectorStore(tmp_path / "kb.sqlite3"), TinyEncoder())
+    long_text = " ".join(["remote"] * 300)
+    knowledge.ingest([{"doc_id": "policy", "source": "policy.md", "version": "v1", "text": long_text}])
+    assert len(knowledge.store.all_chunks()) > 1
+
+    knowledge.ingest([{"doc_id": "policy", "source": "policy.md", "version": "v2", "text": "short policy"}])
+    rows = knowledge.store.all_chunks()
+    assert len(rows) == 1
+    assert rows[0]["version"] == "v2"
+    assert rows[0]["text"] == "short policy"
