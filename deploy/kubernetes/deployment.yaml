@@ -1,0 +1,80 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: enterprise-knowledge-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: enterprise-knowledge-api
+  template:
+    metadata:
+      labels:
+        app: enterprise-knowledge-api
+    spec:
+      containers:
+        - name: api
+          image: enterprise-knowledge-api:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            - name: KNOWLEDGE_DB_PATH
+              value: /app/data/knowledge.sqlite3
+            - name: VECTOR_STORE_BACKEND
+              value: sqlite
+            - name: AZURE_OPENAI_ENDPOINT
+              valueFrom:
+                secretKeyRef:
+                  name: enterprise-knowledge-secrets
+                  key: azure-openai-endpoint
+                  optional: true
+            - name: AZURE_OPENAI_DEPLOYMENT
+              valueFrom:
+                secretKeyRef:
+                  name: enterprise-knowledge-secrets
+                  key: azure-openai-deployment
+                  optional: true
+            - name: AZURE_OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: enterprise-knowledge-secrets
+                  key: azure-openai-api-key
+                  optional: true
+          volumeMounts:
+            - name: knowledge-data
+              mountPath: /app/data
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              cpu: "2"
+              memory: 4Gi
+      volumes:
+        - name: knowledge-data
+          persistentVolumeClaim:
+            claimName: enterprise-knowledge-data
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: enterprise-knowledge-data
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 2Gi
