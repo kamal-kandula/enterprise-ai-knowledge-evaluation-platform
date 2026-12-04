@@ -239,7 +239,7 @@ class QdrantVectorStore:
             if not vector:
                 raise ValueError("embeddings cannot be empty")
             points.append(self.models.PointStruct(
-                id=uuid.uuid5(uuid.NAMESPACE_URL, str(chunk["chunk_id"])).hex,
+                id=str(uuid.uuid5(uuid.NAMESPACE_URL, str(chunk["chunk_id"]))),
                 vector=list(map(float, vector)),
                 payload={
                     "chunk_id": chunk["chunk_id"], "doc_id": chunk["doc_id"],
